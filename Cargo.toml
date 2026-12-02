@@ -10,6 +10,7 @@ keywords = ["laravel", "rust", "audit", "laravel-rust"]
 categories = ["database"]
 
 [features]
+default = ["database-sqlite"]
 database-sqlite = ["laravel-rust/database-sqlite"]
 database-postgres = ["laravel-rust/database-postgres"]
 database-mysql = ["laravel-rust/database-mysql"]
