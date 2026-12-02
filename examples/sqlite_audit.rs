@@ -1,8 +1,112 @@
-//! Runnable SQLite example (sketch). Adapt to your Laravel Rust app bootstrap.
-//!
-//! This example demonstrates: define a model, opt in with Auditable,
-//! run migrations, perform create/update/delete inside audit_scope, then inspect audits.
+use laravel::config::database::ConnectionConfig;
+use laravel::config::Env;
+use laravel::db::DatabaseManager;
+use laravel::model::{create, model, update};
+use laravel::testing::MakesConsoleRequests;
+use laravel::time::Timestamp;
+use laravel::{Application, Result};
+use laravel_rust_auto_audit::{audit, audit_scope, Audit, AuditConfig, AuditServiceProvider};
+use uuid::Uuid;
 
-fn main() {
-    println!("See README for intended usage. This is a placeholder example.");
+#[model]
+pub struct Post {
+    pub id: Uuid,
+    pub title: String,
+    pub body: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl laravel_rust_auto_audit::Auditable for Post {}
+
+audit!(Post);
+
+async fn create_posts_table(app: &Application) -> Result<()> {
+    let connection = app
+        .resolve::<DatabaseManager>()
+        .await
+        .default_connection()?;
+    connection
+        .schema()
+        .create("posts", |table| {
+            table.uuid("id").primary();
+            table.string("title");
+            table.text("body").nullable();
+            table.timestamp("created_at");
+            table.timestamp("updated_at");
+        })
+        .await
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+            config.set(AuditConfig {
+                table: "audits".into(),
+                connection: None,
+            });
+        })
+        .with_providers(|providers| {
+            providers.add(AuditServiceProvider);
+        })
+        .with_events(|events, _| {
+            events.listen_at_dispatch(laravel_rust_auto_audit::auditable::handle_created::<Post>);
+            events.listen_at_dispatch(laravel_rust_auto_audit::auditable::handle_updated::<Post>);
+            events.listen_at_dispatch(laravel_rust_auto_audit::auditable::handle_deleted::<Post>);
+        })
+        .create();
+
+    app.boot().await?;
+    app.command("migrate").await.assert_successful();
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        audit_scope("user-42", async {
+            let mut post = create!(Post {
+                id: Uuid::now_v7(),
+                title: "Hello".to_owned(),
+                body: Some("World".to_owned()),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
+            })
+            .await?;
+
+            update!(post { title: "Hello, audited".to_owned() }).await?;
+            post.delete().await?;
+
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
+
+        let audits: Vec<Audit> = app
+            .resolve::<DatabaseManager>()
+            .await
+            .default_connection()?
+            .query(
+                "SELECT id, created_at, auditable_table, auditable_id, action, before_content, after_content, updated_by_id, ip_address, url, user_agent, comment FROM audits ORDER BY created_at, id",
+            )
+            .select_as()
+            .await?;
+
+        for audit in &audits {
+            let changed = audit.modified().unwrap();
+            let changed_cols: Vec<_> = changed.iter().map(|(c, _, _)| c.as_str()).collect();
+            println!(
+                "action={} table={} actor={} changed={:?}",
+                audit.action,
+                audit.auditable_table,
+                audit.updated_by_id.as_deref().unwrap_or("<none>"),
+                changed_cols
+            );
+        }
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
 }

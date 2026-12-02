@@ -1,15 +1,16 @@
-use laravel::prelude::*;
+use laravel::config::{Config, Env};
+use laravel::container::Registrar;
+use laravel::foundation::ServiceProvider;
 
 pub struct AuditServiceProvider;
 
 impl ServiceProvider for AuditServiceProvider {
-    fn register(&self, app: &Application) {
-        // Register package migrations
-        app.migrations()
-            .add(laravel::db::migrations!("database/migrations"));
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.discover(env!("CARGO_CRATE_NAME"), env);
     }
 
-    fn boot(&self, _app: &Application) {
-        // nothing for now
+    fn register(&self, app: &mut Registrar) {
+        app.migrations()
+            .add(laravel::db::migrations!("database/migrations"));
     }
 }

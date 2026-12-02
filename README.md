@@ -2,26 +2,27 @@
 
 Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework) (`laravel-rust` 0.1.4). Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
 
-This crate is inspired by the owner’s earlier `seaorm-auto-audit` work, adapted to Laravel Rust’s model events and context APIs.
-
 ## Install
 
-Add the dependency (with the database feature enabled on `laravel-rust` in your app as usual):
+`laravel-rust-auto-audit` enables `laravel-rust`'s `database` feature only. It does not enable a database driver. Your application must enable a driver on its own `laravel-rust` dependency, or enable one of this crate's forwarding features.
 
 ```toml
 [dependencies]
-laravel-rust-auto-audit = "0.1"
+laravel-rust-auto-audit = { version = "0.1", features = ["database-sqlite"] }
 laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite"] }
 ```
 
-Register the service provider in your application bootstrap (example):
+Forwarding features: `database-sqlite`, `database-postgres`, `database-mysql`.
+
+Register the service provider:
 
 ```rust
 use laravel_rust_auto_audit::AuditServiceProvider;
 
 Application::configure()
-    // ...
-    .with_providers([Box::new(AuditServiceProvider)])
+    .with_providers(|providers| {
+        providers.add(AuditServiceProvider);
+    })
     // ...
 ```
 
@@ -31,68 +32,102 @@ Run migrations:
 cargo run -- migrate
 ```
 
-Package migrations are registered by the provider via `app.migrations().add(...)` and run with your application migrations in filename order (Laravel Rust does not publish vendor migrations).
+The provider registers the package migration via `app.migrations().add(...)`; it runs with your application migrations in filename order.
 
-## Configuration (two fields)
+## Configuration
 
-Only two fields are configurable (via your app’s config mechanism as provided by the framework), with defaults:
+Two fields, with defaults, in `AuditConfig`:
 
-- **table name**: `audits` (default)
-- **connection name**: application default connection (default)
+- `table`: audits table name, default `"audits"`
+- `connection`: database connection name, default `None` (application default connection)
+
+```rust
+use laravel_rust_auto_audit::AuditConfig;
+
+config.set(AuditConfig {
+    table: "audits".into(),
+    connection: None,
+});
+```
 
 ## Opting a model in
 
-Implement `Auditable` and register audit listeners for the model.
+Implement `Auditable` and register listeners. The `audit!(Model)` macro generates three `at_dispatch` listeners in the calling crate that call this crate's handlers.
 
 ```rust
-use laravel_rust_auto_audit::Auditable;
+use laravel_rust_auto_audit::{audit, Auditable};
 
 impl Auditable for User {
-    // fn redacted_columns() -> Vec<String> { vec!["password_hash".into()] }
+    // fn redacted_columns() -> Vec<String> { vec!["password".into()] }
     // fn excluded_columns() -> Vec<String> { vec!["remember_token".into()] }
 }
+
+audit!(User);
 ```
 
-Then register listeners (manual handlers or the `audit!(User)` macro). The macro generates listeners registered with `at_dispatch` semantics so audit writes happen inside the same transaction as the model change. If automatic discovery does not find listeners in your library crate (non-`"app"` library name), wire the manual handler functions instead.
+The `#[listener]` macro stamps listener registration with the invoking crate name; the framework auto-discovers listeners in the `app` crate. If your listeners live in a crate that is not auto-discovered, register handlers manually:
 
-## Redacted and excluded columns (important)
+```rust
+.with_events(|events, _| {
+    events.listen_at_dispatch(laravel_rust_auto_audit::auditable::handle_created::<User>);
+    events.listen_at_dispatch(laravel_rust_auto_audit::auditable::handle_updated::<User>);
+    events.listen_at_dispatch(laravel_rust_auto_audit::auditable::handle_deleted::<User>);
+})
+```
 
-- **Redacted columns** (`redacted_columns()`): the stored value becomes the literal string `"[redacted]"` on both sides of a snapshot. If a redacted column changes, the audit records a marker pair; if unchanged, it is omitted like any other unchanged field.
-- **Excluded columns** (`excluded_columns()`): omitted entirely from snapshots (no marker).
+## Redacted and excluded columns
 
-**Security warning (no auto-detection):** Laravel Rust model metadata does **not** expose per-column sensitivity flags, and some sensitive fields (e.g. password/hash/token representations) may surface as plain text `Value::Text` in snapshots. **You must list sensitive columns in `redacted_columns()` yourself**, especially password/token fields. The crate cannot reliably detect them. Examples you should redact explicitly: password hashes, remember tokens, API secrets stored as text, etc.
+- `redacted_columns()`: the stored value becomes the literal string `"[redacted]"` in snapshots. If a redacted column changes, the audit records a marker pair; if unchanged, it is omitted like any other unchanged field.
+- `excluded_columns()`: omitted entirely from snapshots.
+
+**Security warning:** Laravel Rust model metadata does not expose per-column sensitivity flags, and sensitive fields such as password hashes and remember tokens may surface as plain `Value::Text` in snapshots. You must list sensitive columns in `redacted_columns()` yourself. The crate cannot reliably detect them.
 
 ## Actor attribution
 
-There is no ambient auth lookup inside listeners. Use the context helpers:
+`audit_scope(user_id, future)` writes the actor id as a hidden context value for the duration of the future. The value does not leak to the parent scope.
 
-- `audit_scope(user_id, future)` sets the actor id (as text) into a hidden context value for the duration of the future, then runs it.
-- Optional middleware can resolve the current user in your application and populate actor id plus request metadata (`ip_address`, `url` path only without query string, `user_agent`) into hidden context values. Query strings are never stored.
+`AuditMiddleware` is a public middleware that takes an application-provided resolver for the authenticated user id and writes actor id plus request metadata (`ip_address`, path-only `url`, `user_agent`) as hidden context values. Query strings are never stored.
 
 ## Suspension
 
-Use `scope_suspended(future)` (or framework `model::without_events`) to run code that must not produce audit rows. This is a greppable escape hatch; it does not change persistence rules beyond disabling events/auditing paths that depend on events.
+Use `scope_suspended(future)` or framework `model::without_events(future)` to run code that must not produce audit rows.
 
-**Limits:** because this crate relies on model events, any write path that does not emit events is not audited (e.g. bulk/query writes that bypass hooks/events). See “Blind spots” below.
+## Diff helper
+
+`Audit::modified()` returns the stored changes as a sorted list of `(column, before, after)`. Creates report every stored column with no before; deletes with no after; a redaction marker pair counts as a change; an unknown action returns an error.
 
 ## Prune
 
-Use the standalone `prune` function. It never prunes on write and never schedules jobs.
+`prune(policy, mode)` is standalone. It never prunes on write and never schedules jobs.
 
-- Policy requires at least one of: keep latest N per `(auditable_table, auditable_id)`, or delete audits older than a given age (or both). `PrunePolicy` has no default.
-- Modes: **dry run** (report what would be removed, delete nothing), **dump** (return removed rows to caller as part of delete flow/reporting), **delete**.
-- Batched operations use chunks of **256** rows (SQLite variable limits).
+- `PrunePolicy` requires at least one of: keep latest N per `(auditable_table, auditable_id)`, or delete audits older than a given age. It has no `Default`.
+- Modes: `DryRun` (report, delete nothing), `Dump` (return removed rows), `Delete`.
+- Batched read/delete operations slice at 256 rows (`PRUNE_BATCH_SIZE`).
 
-## Blind spots (documented)
+## Blind spots
 
-- **Not audited:** bulk inserts/upserts and query-level updates/deletes that do not run model hooks/events (framework behavior). Writes through those paths produce no audit rows.
-- **No read events** in this release (`comment` column exists for future use).
-- **No auto-redaction** of password/token-like columns; you must configure `redacted_columns()`.
+- Not audited: bulk inserts/upserts and query-level updates/deletes that do not run model hooks/events.
+- No read events in this release (`comment` column exists for future use).
+- No auto-redaction of password/token-like columns; you must configure `redacted_columns()`.
 
 ## Example
 
-See `examples/sqlite_audit.rs` (runnable SQLite example) that performs create/update/delete inside an actor scope and prints audit rows.
+See `examples/sqlite_audit.rs`. Run it with:
 
-## Development notes
+```bash
+cargo +1.99 run --example sqlite_audit --features database-sqlite
+```
 
-If framework APIs differ from this crate’s expectations, implementation stops at that point with reported evidence; other independent items may still proceed.
+It creates, updates, and deletes an audited model inside `audit_scope` and prints the three audit rows.
+
+## Development
+
+```bash
+cargo +1.99 fmt --all -- --check
+cargo +1.99 clippy --all-targets --all-features -- -D warnings
+cargo +1.99 check --features database-sqlite
+cargo +1.99 test --all-features
+RUSTDOCFLAGS=-D warnings cargo +1.99 doc --all-features --no-deps
+```
+
+This crate cannot be checked with no driver feature enabled because `laravel-rust-database` 0.1.4 requires a driver feature to compile. Use `--features database-sqlite` for local checks.
