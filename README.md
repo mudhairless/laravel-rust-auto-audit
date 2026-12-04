@@ -1,6 +1,6 @@
 # laravel-rust-auto-audit
 
-Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework) (`laravel-rust` 0.1.4). Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
+Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework). `laravel-rust-auto-audit` 0.2 targets `laravel-rust` 0.2. Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
 
 ## Install
 
@@ -9,7 +9,7 @@ SQLite is the default driver (the `database-sqlite` feature is on by default), s
 ```toml
 [dependencies]
 laravel-rust-auto-audit = "0.2"
-laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database", "database-sqlite"] }
 ```
 
 For Postgres or MySQL, disable the default feature and select the matching forwarding feature:
@@ -17,7 +17,7 @@ For Postgres or MySQL, disable the default feature and select the matching forwa
 ```toml
 [dependencies]
 laravel-rust-auto-audit = { version = "0.2", default-features = false, features = ["database-postgres"] }
-laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-postgres"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database", "database-postgres"] }
 ```
 
 Forwarding features: `database-sqlite` (default), `database-postgres`, `database-mysql`.
@@ -114,18 +114,18 @@ Use `scope_suspended(future)` or framework `model::without_events(future)` to ru
 
 ## Bulk helpers
 
-Raw builder writes (`db::table(..).insert`, `insert_or_ignore`, `insert_using`, `upsert`), mass updates (`.update()`, `.increment()`, `.decrement()`), and query-level `.delete()` do not run model hooks or events, so the 0.1 listeners do not see them. Use these helpers when you need audit rows for those paths:
+Raw builder writes (`db::table(..).insert`, `insert_or_ignore`, `insert_using`, `upsert`), mass updates (`.update()`, `.increment()`, `.decrement()`), and query-level `.delete()` do not run model hooks or events, so the model event listeners do not see them. Use these helpers when you need audit rows for those paths:
 
 - `audited_update::<M>(query, values)`: reads matching rows (full snapshots), runs the mass update, re-reads the same keys, and writes one `updated` audit row per row that actually changed (changed columns only). A row the statement touched but did not change writes no row.
 - `audited_delete::<M>(query)`: reads matching rows (full snapshots), runs the query delete, and writes one `deleted` audit row per deleted row.
 - `audited_insert::<M>(rows, read_back_column, read_back_keys)`: inserts rows through the builder, reads them back by the given key column, and writes one `created` audit row per row.
 - `audited_upsert::<M>(rows, unique_by, updates, unique_values)`: reads existing rows by unique keys, runs the upsert, re-reads, and classifies each row as `created` or `updated` from the before/after state. It does not trust driver affected-row counts for classification.
 
-All helpers are model-typed, reuse the 0.1 snapshot builder, redaction, exclusion, and the single audit write path. Each helper runs its before-read, write, after-read, and audit inserts in one transaction; a failure rolls everything back. Reads and audit inserts are processed in 256-row chunks.
+All helpers are model-typed, reuse the same snapshot builder, redaction, exclusion, and single audit write path. Each helper runs its before-read, write, after-read, and audit inserts in one transaction; a failure rolls everything back. Reads and audit inserts are processed in 256-row chunks.
 
 **`audited_insert` caller-key contract:** rows must carry their primary keys (or a caller-named unique column set passed as `read_back_column` / `read_back_keys`). A batch whose keys are database-assigned and unknown cannot be read back reliably, so the helper returns an error instead of guessing.
 
-**`create_many` note:** `create_many` is already audited. The framework runs each create through the model create path inside one transaction and fires `Created` per model, so the 0.1 listeners already audit it. No helper is needed (a helper would double the rows).
+**`create_many` note:** `create_many` is already audited. The framework runs each create through the model create path inside one transaction and fires `Created` per model, so the model event listeners already audit it. No helper is needed (a helper would double the rows).
 
 ## Read events
 
@@ -178,4 +178,4 @@ cargo +1.99 test --all-features
 RUSTDOCFLAGS=-D warnings cargo +1.99 doc --all-features --no-deps
 ```
 
-This crate cannot be checked with no driver feature enabled because `laravel-rust-database` 0.1.4 requires a driver feature to compile. Use `--features database-sqlite` for local checks.
+This crate cannot be checked with no driver feature enabled because `laravel-rust-database` 0.2 requires a driver feature to compile. Use `--features database-sqlite` for local checks.
