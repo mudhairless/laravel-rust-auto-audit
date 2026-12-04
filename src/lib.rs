@@ -2,6 +2,7 @@
 
 pub mod audit;
 pub mod auditable;
+pub mod bulk;
 pub mod config;
 pub mod context;
 pub mod middleware;
@@ -13,6 +14,7 @@ mod provider;
 
 pub use audit::Audit;
 pub use auditable::Auditable;
+pub use bulk::{audited_delete, audited_insert, audited_update, audited_upsert};
 pub use config::AuditConfig;
 pub use context::{audit_actor_id_key, audit_ip_key, audit_path_key, audit_user_agent_key};
 pub use middleware::AuditMiddleware;

@@ -1,11 +1,13 @@
 use laravel::config::database::ConnectionConfig;
 use laravel::config::Env;
-use laravel::db::DatabaseManager;
+use laravel::db::{self, DatabaseManager};
 use laravel::model::{create, model, update};
 use laravel::testing::MakesConsoleRequests;
 use laravel::time::Timestamp;
 use laravel::{Application, Result};
-use laravel_rust_auto_audit::{audit, audit_scope, Audit, AuditConfig, AuditServiceProvider};
+use laravel_rust_auto_audit::{
+    audit, audit_scope, audited_delete, audited_update, Audit, AuditConfig, AuditServiceProvider,
+};
 use uuid::Uuid;
 
 #[model]
@@ -79,6 +81,28 @@ async fn main() -> Result<()> {
 
             update!(post { title: "Hello, audited".to_owned() }).await?;
             post.delete().await?;
+
+            // Bulk helpers: raw builder paths are unaudited when called directly.
+            // These helpers make the audited route explicit.
+            let bulk_id = Uuid::now_v7();
+            let now = Timestamp::now();
+            db::table("posts")
+                .insert(db::values! {
+                    id: bulk_id,
+                    title: "Bulk".to_owned(),
+                    body: Option::<String>::None,
+                    created_at: now,
+                    updated_at: now
+                })
+                .await?;
+
+            audited_update::<Post>(
+                db::table("posts").filter(db::col("id").eq(bulk_id)),
+                db::values! { title: "Bulk updated".to_owned() },
+            )
+            .await?;
+
+            audited_delete::<Post>(db::table("posts").filter(db::col("id").eq(bulk_id))).await?;
 
             Ok::<_, laravel::Error>(())
         })

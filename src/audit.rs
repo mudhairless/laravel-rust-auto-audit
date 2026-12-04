@@ -175,14 +175,48 @@ pub(crate) fn snapshot_model<M: Auditable + Model>(
         if crate::auditable::is_excluded::<M>(col) {
             continue;
         }
-        let value = if crate::auditable::is_redacted::<M>(col) {
-            JsonValue::String("[redacted]".to_owned())
-        } else {
-            framework_value_to_json(&(field.value)(model))
-        };
-        out.insert(col.to_owned(), value);
+        out.insert(
+            col.to_owned(),
+            snapshot_field_value::<M>(col, &(field.value)(model)),
+        );
     }
     out
+}
+
+pub(crate) fn snapshot_field_value<M: Auditable>(
+    col: &str,
+    value: &laravel::db::Value<'_>,
+) -> JsonValue {
+    if crate::auditable::is_redacted::<M>(col) {
+        JsonValue::String("[redacted]".to_owned())
+    } else {
+        framework_value_to_json(value)
+    }
+}
+
+/// Diff two full model snapshots, returning only changed columns.
+pub(crate) fn diff_model_snapshots<M: Auditable + Model>(
+    before: &M,
+    after: &M,
+) -> (
+    serde_json::Map<String, JsonValue>,
+    serde_json::Map<String, JsonValue>,
+) {
+    let mut b = serde_json::Map::new();
+    let mut a = serde_json::Map::new();
+    for field in M::META.columns {
+        let col = field.name;
+        if crate::auditable::is_excluded::<M>(col) {
+            continue;
+        }
+        let bv = snapshot_field_value::<M>(col, &(field.value)(before));
+        let av = snapshot_field_value::<M>(col, &(field.value)(after));
+        if bv != av {
+            b.insert(col.to_owned(), bv);
+            a.insert(col.to_owned(), av);
+        }
+    }
+    (b, a)
 }
 
 pub(crate) fn snapshot_changes<M: Auditable + Model>(

@@ -413,6 +413,437 @@ async fn redaction_delete_handler_never_stores_secret_plaintext() -> Result<()> 
     .await
 }
 
+#[laravel::test]
+async fn audited_update_writes_only_changed_rows_with_changed_columns_only() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let id1 = Uuid::now_v7();
+        let id2 = Uuid::now_v7();
+        create!(Post {
+            id: id1,
+            title: "changed-title".to_owned(),
+            body: Some("same".to_owned()),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+        create!(Post {
+            id: id2,
+            title: "change".to_owned(),
+            body: Some("before".to_owned()),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let affected = laravel_rust_auto_audit::audited_update::<Post>(
+            laravel::db::table("posts").filter(laravel::db::col("id").is_in(vec![id1, id2])),
+            laravel::db::values! { title: "changed-title" },
+        )
+        .await?;
+        assert!(affected >= 1);
+
+        let audits = read_audits(&app).await?;
+        let updates: Vec<_> = audits.iter().filter(|a| a.action == "updated").collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].auditable_id, id2.to_string());
+        let changed = updates[0].modified().unwrap();
+        let cols: Vec<_> = changed.iter().map(|(c, _, _)| c.as_str()).collect();
+        assert_eq!(cols, vec!["title"]);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_delete_writes_one_audit_row_per_deleted_row() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let id1 = Uuid::now_v7();
+        let id2 = Uuid::now_v7();
+        create!(Post {
+            id: id1,
+            title: "a".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+        create!(Post {
+            id: id2,
+            title: "b".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let deleted = laravel_rust_auto_audit::audited_delete::<Post>(
+            laravel::db::table("posts").filter(laravel::db::col("id").is_in(vec![id1, id2])),
+        )
+        .await?;
+        assert_eq!(deleted, 2);
+
+        let audits = read_audits(&app).await?;
+        let deletes: Vec<_> = audits.iter().filter(|a| a.action == "deleted").collect();
+        assert_eq!(deletes.len(), 2);
+        let mut ids: Vec<_> = deletes.iter().map(|a| a.auditable_id.clone()).collect();
+        ids.sort();
+        let mut expected = vec![id1.to_string(), id2.to_string()];
+        expected.sort();
+        assert_eq!(ids, expected);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_insert_writes_one_created_audit_row_per_inserted_row() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let id1 = Uuid::now_v7();
+        let id2 = Uuid::now_v7();
+        let now = Timestamp::now();
+        let count = laravel_rust_auto_audit::audited_insert::<Post, Uuid>(
+            vec![
+                laravel::db::values! {
+                    id: id1,
+                    title: "one",
+                    body: Option::<String>::None,
+                    created_at: now,
+                    updated_at: now
+                },
+                laravel::db::values! {
+                    id: id2,
+                    title: "two",
+                    body: Some("b".to_owned()),
+                    created_at: now,
+                    updated_at: now
+                },
+            ],
+            "id",
+            vec![id1, id2],
+        )
+        .await?;
+        assert_eq!(count, 2);
+
+        let audits = read_audits(&app).await?;
+        let creates: Vec<_> = audits.iter().filter(|a| a.action == "created").collect();
+        assert_eq!(creates.len(), 2);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_insert_errors_when_keys_are_missing() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let now = Timestamp::now();
+        let err = laravel_rust_auto_audit::audited_insert::<Post, Uuid>(
+            vec![laravel::db::values! {
+                id: Uuid::now_v7(),
+                title: "one",
+                body: Option::<String>::None,
+                created_at: now,
+                updated_at: now
+            }],
+            "id",
+            vec![],
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("database-assigned keys cannot be read back reliably"));
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 0);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_upsert_classifies_created_and_updated_rows_correctly() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let existing_id = Uuid::now_v7();
+        let new_id = Uuid::now_v7();
+        let now = Timestamp::now();
+        create!(Post {
+            id: existing_id,
+            title: "before".to_owned(),
+            body: Some("old".to_owned()),
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+
+        let count = laravel_rust_auto_audit::audited_upsert::<Post>(
+            vec![
+                laravel::db::values! {
+                    id: existing_id,
+                    title: "after".to_owned(),
+                    body: Some("old".to_owned()),
+                    created_at: now,
+                    updated_at: now
+                },
+                laravel::db::values! {
+                    id: new_id,
+                    title: "new".to_owned(),
+                    body: Some("n".to_owned()),
+                    created_at: now,
+                    updated_at: now
+                },
+            ],
+            &["id"],
+            &["title", "body", "updated_at"],
+            vec![
+                vec![laravel::db::IntoExpr::into_expr(existing_id)],
+                vec![laravel::db::IntoExpr::into_expr(new_id)],
+            ],
+        )
+        .await?;
+        assert_eq!(count, 2);
+
+        let audits = read_audits(&app).await?;
+        // 1 from initial create! + 1 created from upsert + 1 updated from upsert
+        let creates: Vec<_> = audits
+            .iter()
+            .filter(|a| a.action == "created" && a.auditable_id == new_id.to_string())
+            .collect();
+        let updates: Vec<_> = audits
+            .iter()
+            .filter(|a| a.action == "updated" && a.auditable_id == existing_id.to_string())
+            .collect();
+        assert_eq!(creates.len(), 1);
+        assert_eq!(updates.len(), 1);
+
+        let changed = updates[0].modified().unwrap();
+        let cols: Vec<_> = changed.iter().map(|(c, _, _)| c.as_str()).collect();
+        assert_eq!(cols, vec!["title"]);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_update_rollback_leaves_no_audit_rows() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let id = Uuid::now_v7();
+        create!(Post {
+            id,
+            title: "before".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let result: Result<()> = laravel::db::transaction(async |_| {
+            laravel_rust_auto_audit::audited_update::<Post>(
+                laravel::db::table("posts").filter(laravel::db::col("id").eq(id)),
+                laravel::db::values! { title: "after" },
+            )
+            .await?;
+            Err::<(), laravel::Error>(laravel::Error::from(std::io::Error::other("boom")))
+        })
+        .await;
+        assert!(result.is_err());
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "created");
+
+        let connection = app
+            .resolve::<DatabaseManager>()
+            .await
+            .default_connection()?;
+        #[derive(laravel::db::FromRow)]
+        struct Row {
+            title: String,
+        }
+        let row: Row = connection
+            .query("SELECT title FROM posts WHERE id = ?")
+            .bind(id)
+            .select_one_as()
+            .await?
+            .unwrap();
+        assert_eq!(row.title, "before");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_update_that_changes_nothing_writes_no_audit_row() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let id = Uuid::now_v7();
+        create!(Post {
+            id,
+            title: "same".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let affected = laravel_rust_auto_audit::audited_update::<Post>(
+            laravel::db::table("posts").filter(laravel::db::col("id").eq(id)),
+            laravel::db::values! { title: "same" },
+        )
+        .await?;
+        // The SQL update may still report rows matched/affected depending on driver; the audit must not.
+        let _ = affected;
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "created");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[model]
+pub struct BulkSecret {
+    pub id: Uuid,
+    pub email: String,
+    pub password: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl laravel_rust_auto_audit::Auditable for BulkSecret {
+    fn redacted_columns() -> Vec<String> {
+        vec!["password".to_owned()]
+    }
+}
+
+async fn create_bulk_secrets_table(app: &Application) -> Result<()> {
+    let connection = app
+        .resolve::<DatabaseManager>()
+        .await
+        .default_connection()?;
+    connection
+        .schema()
+        .create("bulk_secrets", |table| {
+            table.uuid("id").primary();
+            table.string("email");
+            table.string("password");
+            table.timestamp("created_at");
+            table.timestamp("updated_at");
+        })
+        .await
+}
+
+#[laravel::test]
+async fn audited_insert_redacts_sensitive_columns_and_never_stores_plaintext() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_bulk_secrets_table(&app).await?;
+
+    app.scope(async || {
+        let id = Uuid::now_v7();
+        let now = Timestamp::now();
+        let count = laravel_rust_auto_audit::audited_insert::<BulkSecret, Uuid>(
+            vec![laravel::db::values! {
+                id: id,
+                email: "a@example.com",
+                password: "super-secret-password",
+                created_at: now,
+                updated_at: now
+            }],
+            "id",
+            vec![id],
+        )
+        .await?;
+        assert_eq!(count, 1);
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        let raw = serde_json::to_string(&audits[0]).unwrap();
+        assert!(!raw.contains("super-secret-password"));
+        let after = audits[0]
+            .after_content
+            .as_ref()
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(after.get("password").unwrap(), "[redacted]");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn audited_delete_handles_more_than_256_rows_in_chunks() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let now = Timestamp::now();
+        let mut ids = Vec::new();
+        let mut rows = Vec::new();
+        for i in 0..300u32 {
+            let id = Uuid::now_v7();
+            ids.push(id);
+            rows.push(laravel::db::values! {
+                id: id,
+                title: format!("p{i}"),
+                body: Option::<String>::None,
+                created_at: now,
+                updated_at: now
+            });
+        }
+        // Insert in chunks via raw builder (no audit needed for setup)
+        for chunk in rows.chunks(256) {
+            laravel::db::table("posts").insert(chunk.to_vec()).await?;
+        }
+
+        let deleted =
+            laravel_rust_auto_audit::audited_delete::<Post>(laravel::db::table("posts")).await?;
+        assert_eq!(deleted, 300);
+
+        let audits = read_audits(&app).await?;
+        let deletes: Vec<_> = audits.iter().filter(|a| a.action == "deleted").collect();
+        assert_eq!(deletes.len(), 300);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
 #[model(table = "renamed_posts")]
 pub struct RenamedPost {
     pub id: Uuid,
