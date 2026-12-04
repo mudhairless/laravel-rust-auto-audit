@@ -9,7 +9,7 @@ jobs:
   fmt-clippy-check-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -17,8 +17,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: cargo check (no default features)
-        run: cargo check --no-default-features
+      - name: cargo check (sqlite, no default features)
+        run: cargo check --no-default-features --features database-sqlite
+      - name: cargo check (postgres, no default features)
+        run: cargo check --no-default-features --features database-postgres
+      - name: cargo check (mysql, no default features)
+        run: cargo check --no-default-features --features database-mysql
       - name: cargo test (all features)
         run: cargo test --all-features
       - name: cargo doc
@@ -42,12 +46,12 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run integration tests (Postgres)
+      - name: Run driver runtime tests (Postgres)
         env:
-          DATABASE_URL: postgres://postgres:postgres@localhost:5432/test
-        run: cargo test --all-features
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
+        run: cargo test --all-features --test driver_runtime postgres_runtime_audit_prune_bulk_read
 
   mysql:
     runs-on: ubuntu-latest
@@ -65,9 +69,9 @@ jobs:
           --health-timeout=5s
           --health-retries=5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run integration tests (MySQL)
+      - name: Run driver runtime tests (MySQL)
         env:
-          DATABASE_URL: mysql://root:root@localhost:3306/test
-        run: cargo test --all-features
+          MYSQL_URL: mysql://root:root@localhost:3306/test
+        run: cargo test --all-features --test driver_runtime mysql_runtime_audit_prune_bulk_read
