@@ -6,7 +6,8 @@ use laravel::testing::MakesConsoleRequests;
 use laravel::time::Timestamp;
 use laravel::{Application, Result};
 use laravel_rust_auto_audit::{
-    audit, audit_scope, audited_delete, audited_update, Audit, AuditConfig, AuditServiceProvider,
+    audit, audit_scope, audited_delete, audited_update, record_read, Audit, AuditConfig,
+    AuditServiceProvider, ColumnModifier,
 };
 use uuid::Uuid;
 
@@ -19,7 +20,11 @@ pub struct Post {
     pub updated_at: Timestamp,
 }
 
-impl laravel_rust_auto_audit::Auditable for Post {}
+impl laravel_rust_auto_audit::Auditable for Post {
+    fn modified_columns() -> Vec<(String, ColumnModifier)> {
+        vec![("title".to_owned(), ColumnModifier::PartialMask)]
+    }
+}
 
 audit!(Post);
 
@@ -79,6 +84,10 @@ async fn main() -> Result<()> {
             })
             .await?;
 
+            // Explicit read event: records who read this row and when.
+            // A find() with no record_read leaves no audit row.
+            record_read(&post, Some("admin support view")).await?;
+
             update!(post { title: "Hello, audited".to_owned() }).await?;
             post.delete().await?;
 
@@ -122,12 +131,18 @@ async fn main() -> Result<()> {
             let changed = audit.modified().unwrap();
             let changed_cols: Vec<_> = changed.iter().map(|(c, _, _)| c.as_str()).collect();
             println!(
-                "action={} table={} actor={} changed={:?}",
+                "action={} table={} actor={} comment={} changed={:?}",
                 audit.action,
                 audit.auditable_table,
                 audit.updated_by_id.as_deref().unwrap_or("<none>"),
+                audit.comment.as_deref().unwrap_or("<none>"),
                 changed_cols
             );
+            if audit.action == "read" {
+                if let Some(after) = audit.after_content.as_ref().and_then(|v| v.as_object()) {
+                    println!("  read snapshot title(masked)={:?}", after.get("title"));
+                }
+            }
         }
 
         Ok::<_, laravel::Error>(())

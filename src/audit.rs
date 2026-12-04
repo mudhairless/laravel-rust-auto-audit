@@ -40,7 +40,7 @@ impl Audit {
         let after = object_or_empty(self.after_content.as_ref())?;
 
         match self.action.as_str() {
-            "created" => {
+            "created" | "read" => {
                 let mut out: Vec<_> = after
                     .into_iter()
                     .map(|(col, value)| (col, None, Some(value)))
@@ -112,6 +112,7 @@ fn hidden_string(key: &str) -> Option<String> {
     laravel::context::get_hidden::<String>(key)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn write_audit_row(
     table_name: &str,
     connection: Option<&str>,
@@ -120,6 +121,7 @@ pub(crate) async fn write_audit_row(
     action: &str,
     before_content: Option<JsonValue>,
     after_content: Option<JsonValue>,
+    comment: Option<String>,
 ) -> laravel::Result<()> {
     let id = Uuid::now_v7();
     let created_at = Timestamp::now();
@@ -156,7 +158,7 @@ pub(crate) async fn write_audit_row(
         Some(v) => row.set("user_agent", v),
         None => row.set("user_agent", Option::<String>::None),
     };
-    row = row.set("comment", Option::<String>::None);
+    row = row.set("comment", comment);
 
     let mut query = db::table(table_name.to_owned());
     if let Some(conn) = connection {
@@ -190,7 +192,11 @@ pub(crate) fn snapshot_field_value<M: Auditable>(
     if crate::auditable::is_redacted::<M>(col) {
         JsonValue::String("[redacted]".to_owned())
     } else {
-        framework_value_to_json(value)
+        let json = framework_value_to_json(value);
+        match crate::auditable::modifier_for::<M>(col) {
+            Some(modifier) => modifier.apply(&json),
+            None => json,
+        }
     }
 }
 
@@ -233,14 +239,10 @@ pub(crate) fn snapshot_changes<M: Auditable + Model>(
         if crate::auditable::is_excluded::<M>(col) {
             continue;
         }
-        if crate::auditable::is_redacted::<M>(col) {
-            let redacted = JsonValue::String("[redacted]".to_owned());
-            before.insert(col.to_owned(), redacted.clone());
-            after.insert(col.to_owned(), redacted);
-        } else {
-            before.insert(col.to_owned(), framework_value_to_json(&change.old));
-            after.insert(col.to_owned(), framework_value_to_json(&change.new));
-        }
+        let bv = snapshot_field_value::<M>(col, &change.old);
+        let av = snapshot_field_value::<M>(col, &change.new);
+        before.insert(col.to_owned(), bv);
+        after.insert(col.to_owned(), av);
     }
 
     (before, after)
@@ -260,4 +262,45 @@ pub(crate) fn auditable_id_string<M: Model>(model: &M) -> String {
         }
     }
     "unknown".to_owned()
+}
+
+/// Record an explicit read of one audited model.
+///
+/// Writes one audit row with action `"read"`, a full after-content snapshot, and
+/// no before-content. The `comment` is stored in the audit row's `comment` column.
+///
+/// This is an explicit call: a `find()` with no `record_read` leaves no audit row.
+/// Read auditing is not automatic and there is no global switch.
+pub async fn record_read<M: Auditable + Model>(
+    model: &M,
+    comment: Option<&str>,
+) -> laravel::Result<()> {
+    let (table_name, connection) = resolve_config();
+    let after = snapshot_model::<M>(model);
+    let auditable_id = auditable_id_string::<M>(model);
+
+    write_audit_row(
+        &table_name,
+        connection.as_deref(),
+        M::META.table,
+        auditable_id,
+        "read",
+        None,
+        Some(JsonValue::Object(after)),
+        comment.map(str::to_owned),
+    )
+    .await
+}
+
+/// Record explicit reads of multiple audited models.
+///
+/// Writes one `"read"` audit row per model. See [`record_read`].
+pub async fn record_reads<M: Auditable + Model>(
+    models: &[M],
+    comment: Option<&str>,
+) -> laravel::Result<()> {
+    for model in models {
+        record_read(model, comment).await?;
+    }
+    Ok(())
 }

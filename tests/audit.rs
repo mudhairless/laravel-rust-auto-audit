@@ -1186,3 +1186,492 @@ async fn redaction_macro_generated_path_never_stores_secret_plaintext() -> Resul
     })
     .await
 }
+
+#[laravel::test]
+async fn record_read_writes_one_row_with_full_snapshot_and_comment() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let post = create!(Post {
+            id: Uuid::now_v7(),
+            title: "Secret-ish".to_owned(),
+            body: Some("body".to_owned()),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        laravel_rust_auto_audit::record_read(&post, Some("admin support view")).await?;
+
+        let audits = read_audits(&app).await?;
+        let reads: Vec<_> = audits.iter().filter(|a| a.action == "read").collect();
+        assert_eq!(reads.len(), 1);
+        let read = reads[0];
+        assert_eq!(read.comment.as_deref(), Some("admin support view"));
+        assert!(read.before_content.is_none());
+        let after = read.after_content.as_ref().unwrap().as_object().unwrap();
+        assert_eq!(after.get("title").unwrap(), "Secret-ish");
+        assert_eq!(after.get("body").unwrap(), "body");
+        assert!(after.contains_key("id"));
+        assert!(after.contains_key("created_at"));
+        assert!(after.contains_key("updated_at"));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn record_reads_writes_one_row_per_model() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let p1 = create!(Post {
+            id: Uuid::now_v7(),
+            title: "one".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+        let p2 = create!(Post {
+            id: Uuid::now_v7(),
+            title: "two".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        laravel_rust_auto_audit::record_reads(&[p1, p2], Some("export")).await?;
+
+        let audits = read_audits(&app).await?;
+        let reads: Vec<_> = audits.iter().filter(|a| a.action == "read").collect();
+        assert_eq!(reads.len(), 2);
+        assert!(reads.iter().all(|r| r.comment.as_deref() == Some("export")));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn record_read_redacts_sensitive_columns() -> Result<()> {
+    let app = test_app_with_secret();
+    app.boot().await?;
+    migrate(&app).await;
+    create_secret_users_table(&app).await?;
+
+    app.scope(async || {
+        let user = create!(SecretUser {
+            id: Uuid::now_v7(),
+            email: "a@example.com",
+            password: "super-secret-password",
+            remember_token: "live-token-value",
+            api_key: "api-key-secret".to_owned(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        // Clear the create audit so we only inspect the read row.
+        let _ = laravel::db::table("audits").delete().await?;
+
+        laravel_rust_auto_audit::record_read(&user, Some("support view")).await?;
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "read");
+        let raw = serde_json::to_string(&audits[0]).unwrap();
+        assert!(!raw.contains("super-secret-password"));
+        assert!(!raw.contains("live-token-value"));
+        let after = audits[0]
+            .after_content
+            .as_ref()
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(after.get("password").unwrap(), "[redacted]");
+        assert_eq!(after.get("remember_token").unwrap(), "[redacted]");
+        // api_key is not redacted in SecretUser (only password+remember_token are) but is encrypted type;
+        // we only assert the redacted ones are markers.
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn modified_returns_full_column_list_for_read_row() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let post = create!(Post {
+            id: Uuid::now_v7(),
+            title: "Hello".to_owned(),
+            body: Some("World".to_owned()),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        laravel_rust_auto_audit::record_read(&post, None).await?;
+
+        let audits = read_audits(&app).await?;
+        let read = audits.iter().find(|a| a.action == "read").unwrap();
+        let changed = read.modified().unwrap();
+        let cols: Vec<_> = changed.iter().map(|(c, _, _)| c.as_str()).collect();
+        assert_eq!(
+            cols,
+            vec!["body", "created_at", "id", "title", "updated_at"]
+        );
+        assert!(changed
+            .iter()
+            .all(|(_, before, after)| before.is_none() && after.is_some()));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn record_read_inside_rolled_back_transaction_leaves_no_row() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let post = create!(Post {
+            id: Uuid::now_v7(),
+            title: "Hello".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let result: Result<()> = laravel::db::transaction(async |_| {
+            laravel_rust_auto_audit::record_read(&post, Some("should vanish")).await?;
+            Err::<(), laravel::Error>(laravel::Error::from(std::io::Error::other("boom")))
+        })
+        .await;
+        assert!(result.is_err());
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "created");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn concurrent_audit_scopes_keep_actors_apart_on_read_path() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let post_a = create!(Post {
+            id: Uuid::now_v7(),
+            title: "A".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+        let post_b = create!(Post {
+            id: Uuid::now_v7(),
+            title: "B".to_owned(),
+            body: None::<String>,
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        // clear create rows so we only see reads
+        let _ = laravel::db::table("audits").delete().await?;
+
+        let (r1, r2) = tokio::join!(
+            audit_scope("actor-a", async {
+                laravel_rust_auto_audit::record_read(&post_a, Some("read-a")).await
+            }),
+            audit_scope("actor-b", async {
+                laravel_rust_auto_audit::record_read(&post_b, Some("read-b")).await
+            }),
+        );
+        r1?;
+        r2?;
+
+        let audits = read_audits(&app).await?;
+        let reads: Vec<_> = audits.iter().filter(|a| a.action == "read").collect();
+        assert_eq!(reads.len(), 2);
+
+        let a = reads
+            .iter()
+            .find(|r| r.comment.as_deref() == Some("read-a"))
+            .unwrap();
+        let b = reads
+            .iter()
+            .find(|r| r.comment.as_deref() == Some("read-b"))
+            .unwrap();
+        assert_eq!(a.updated_by_id.as_deref(), Some("actor-a"));
+        assert_eq!(b.updated_by_id.as_deref(), Some("actor-b"));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[model]
+pub struct CardHolder {
+    pub id: Uuid,
+    pub name: String,
+    pub card_number: String,
+    pub secret_note: String,
+    pub label: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+fn mask_label(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::String(s) => serde_json::Value::String(format!("custom:{s}")),
+        other => other.clone(),
+    }
+}
+
+impl laravel_rust_auto_audit::Auditable for CardHolder {
+    fn modified_columns() -> Vec<(String, laravel_rust_auto_audit::ColumnModifier)> {
+        vec![
+            (
+                "card_number".to_owned(),
+                laravel_rust_auto_audit::ColumnModifier::PartialMask,
+            ),
+            (
+                "secret_note".to_owned(),
+                laravel_rust_auto_audit::ColumnModifier::Base64,
+            ),
+            (
+                "label".to_owned(),
+                laravel_rust_auto_audit::ColumnModifier::Custom(mask_label),
+            ),
+        ]
+    }
+}
+
+async fn create_card_holders_table(app: &Application) -> Result<()> {
+    let connection = app
+        .resolve::<DatabaseManager>()
+        .await
+        .default_connection()?;
+    connection
+        .schema()
+        .create("card_holders", |table| {
+            table.uuid("id").primary();
+            table.string("name");
+            table.string("card_number");
+            table.text("secret_note");
+            table.string("label");
+            table.timestamp("created_at");
+            table.timestamp("updated_at");
+        })
+        .await
+}
+
+fn test_app_with_card_holder() -> Application {
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+            config.set(AuditConfig {
+                table: "audits".into(),
+                connection: None,
+            });
+        })
+        .with_migrations(audit_migrations())
+        .with_events(|events, _| {
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_created::<CardHolder>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_updated::<CardHolder>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_deleted::<CardHolder>,
+            );
+        })
+        .create()
+}
+
+#[laravel::test]
+async fn modifier_mask_and_base64_and_custom_apply_on_listener_path() -> Result<()> {
+    let app = test_app_with_card_holder();
+    app.boot().await?;
+    migrate(&app).await;
+    create_card_holders_table(&app).await?;
+
+    app.scope(async || {
+        let sentinel_card = "4111111111111111";
+        let sentinel_note = "top-secret-note";
+        let _holder = create!(CardHolder {
+            id: Uuid::now_v7(),
+            name: "Alice".to_owned(),
+            card_number: sentinel_card.to_owned(),
+            secret_note: sentinel_note.to_owned(),
+            label: "hello".to_owned(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        let raw = serde_json::to_string(&audits[0]).unwrap();
+        // masked: full sentinel must not appear anywhere
+        assert!(!raw.contains(sentinel_card));
+        // base64: plaintext must not appear
+        assert!(!raw.contains(sentinel_note));
+
+        let after = audits[0]
+            .after_content
+            .as_ref()
+            .unwrap()
+            .as_object()
+            .unwrap();
+
+        let masked = after.get("card_number").unwrap().as_str().unwrap();
+        assert!(masked.ends_with("***************"));
+        assert!(masked.starts_with('4')); // keeps a tenth (1 char of 16)
+        assert_ne!(masked, sentinel_card);
+
+        let encoded = after.get("secret_note").unwrap().as_str().unwrap();
+        // base64-encoded (reversible) and not plaintext
+        assert_ne!(encoded, sentinel_note);
+        assert!(!encoded.is_empty());
+
+        assert_eq!(
+            after.get("label").unwrap(),
+            &serde_json::Value::String("custom:hello".to_owned())
+        );
+        // untouched column stays plain
+        assert_eq!(after.get("name").unwrap(), "Alice");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn modifier_applies_on_bulk_helper_path() -> Result<()> {
+    let app = test_app_with_card_holder();
+    app.boot().await?;
+    migrate(&app).await;
+    create_card_holders_table(&app).await?;
+
+    app.scope(async || {
+        let id = Uuid::now_v7();
+        let sentinel_card = "5555444433332222";
+        let sentinel_note = "bulk-secret-note";
+        let now = Timestamp::now();
+        let count = laravel_rust_auto_audit::audited_insert::<CardHolder, Uuid>(
+            vec![laravel::db::values! {
+                id: id,
+                name: "Bob".to_owned(),
+                card_number: sentinel_card.to_owned(),
+                secret_note: sentinel_note.to_owned(),
+                label: "bulk".to_owned(),
+                created_at: now,
+                updated_at: now
+            }],
+            "id",
+            vec![id],
+        )
+        .await?;
+        assert_eq!(count, 1);
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "created");
+        let raw = serde_json::to_string(&audits[0]).unwrap();
+        assert!(!raw.contains(sentinel_card));
+        assert!(!raw.contains(sentinel_note));
+
+        let after = audits[0]
+            .after_content
+            .as_ref()
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_ne!(
+            after.get("card_number").unwrap().as_str().unwrap(),
+            sentinel_card
+        );
+        assert_eq!(
+            after.get("label").unwrap(),
+            &serde_json::Value::String("custom:bulk".to_owned())
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn modifier_applies_on_read_path() -> Result<()> {
+    let app = test_app_with_card_holder();
+    app.boot().await?;
+    migrate(&app).await;
+    create_card_holders_table(&app).await?;
+
+    app.scope(async || {
+        let sentinel_card = "9999888877776666";
+        let sentinel_note = "read-secret-note";
+        let holder = create!(CardHolder {
+            id: Uuid::now_v7(),
+            name: "Carol".to_owned(),
+            card_number: sentinel_card.to_owned(),
+            secret_note: sentinel_note.to_owned(),
+            label: "read".to_owned(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        // clear create row
+        let _ = laravel::db::table("audits").delete().await?;
+
+        laravel_rust_auto_audit::record_read(&holder, Some("export")).await?;
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "read");
+        let raw = serde_json::to_string(&audits[0]).unwrap();
+        assert!(!raw.contains(sentinel_card));
+        assert!(!raw.contains(sentinel_note));
+
+        let after = audits[0]
+            .after_content
+            .as_ref()
+            .unwrap()
+            .as_object()
+            .unwrap();
+        let masked = after.get("card_number").unwrap().as_str().unwrap();
+        assert!(masked.starts_with('9'));
+        assert!(masked.contains('*'));
+        assert_ne!(masked, sentinel_card);
+        assert_eq!(
+            after.get("label").unwrap(),
+            &serde_json::Value::String("custom:read".to_owned())
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}

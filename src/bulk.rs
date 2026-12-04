@@ -147,6 +147,7 @@ pub async fn audited_update<M: Auditable + Model>(
                 "updated",
                 Some(JsonValue::Object(before_snap)),
                 Some(JsonValue::Object(after_snap)),
+                None,
             )
             .await?;
         }
@@ -179,6 +180,7 @@ pub async fn audited_delete<M: Auditable + Model>(query: Builder) -> laravel::Re
                     auditable_id,
                     "deleted",
                     Some(JsonValue::Object(before)),
+                    None,
                     None,
                 )
                 .await?;
@@ -246,6 +248,7 @@ where
                     "created",
                     None,
                     Some(JsonValue::Object(after)),
+                    None,
                 )
                 .await?;
                 written += 1;
@@ -353,6 +356,7 @@ where
                         "created",
                         None,
                         Some(JsonValue::Object(after_snap)),
+                        None,
                     )
                     .await?;
                 }
@@ -370,6 +374,7 @@ where
                         "updated",
                         Some(JsonValue::Object(before_snap)),
                         Some(JsonValue::Object(after_snap)),
+                        None,
                     )
                     .await?;
                 }

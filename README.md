@@ -94,7 +94,7 @@ Use `scope_suspended(future)` or framework `model::without_events(future)` to ru
 
 ## Diff helper
 
-`Audit::modified()` returns the stored changes as a sorted list of `(column, before, after)`. Creates report every stored column with no before; deletes with no after; a redaction marker pair counts as a change; an unknown action returns an error.
+`Audit::modified()` returns the stored changes as a sorted list of `(column, before, after)`. Creates and reads report every stored column with no before; deletes with no after; a redaction marker pair counts as a change; an unknown action returns an error.
 
 ## Prune
 
@@ -119,10 +119,35 @@ All helpers are model-typed, reuse the 0.1 snapshot builder, redaction, exclusio
 
 **`create_many` note:** `create_many` is already audited. The framework runs each create through the model create path inside one transaction and fires `Created` per model, so the 0.1 listeners already audit it. No helper is needed (a helper would double the rows).
 
+## Read events
+
+Read auditing is explicit. The framework has no read hooks, so a `find()` with no `record_read` leaves no audit row.
+
+- `record_read(&model, comment)` writes one audit row for one model that was read.
+- `record_reads(&models, comment)` writes one row per model.
+
+Read rows use action `"read"`, store a full after-content snapshot (the same snapshot builder as creates), and store `null` in `before_content`. The `comment` is stored in the `comment` column.
+
+The read write joins the current transaction, like the write path: a read recorded inside a transaction that later rolls back leaves no audit row. Redaction and exclusion apply in full on the read path. Actor and request metadata come from the same hidden context as writes.
+
+There is no global switch and no automatic per-model read auditing. Record reads where the read itself is the sensitive event, such as exports, admin and support views, or reads of sensitive models.
+
+## Value modifiers
+
+`redacted_columns()` replaces a value with the fixed `"[redacted]"` marker and is the only treatment with a no-leak guarantee. For cases where you need a different treatment, implement `modified_columns()` to return column names paired with a `ColumnModifier`:
+
+- `ColumnModifier::PartialMask` keeps a small visible prefix (one tenth of the character count, at least one character for non-empty strings) and masks the rest with `*`.
+- `ColumnModifier::Base64` stores the JSON value as a base64-encoded string (reversible).
+- `ColumnModifier::Custom(fn(&serde_json::Value) -> serde_json::Value)` applies a function you supply.
+
+Modifiers run in the same snapshot write path as redaction and exclusion, so they apply on listener paths, bulk-helper paths, and read paths.
+
+**Warning:** a modifier cannot guarantee the original value does not leak. A partial mask keeps part of the value visible, and base64 is reversible. Choosing a modifier for a column is the end user's responsibility. Use `redacted_columns()` when you need a no-leak guarantee.
+
 ## Blind spots
 
 - Raw builder writes, mass updates, and query-level deletes are still unaudited when called directly. Use the bulk helpers above for the audited route.
-- No read events in this release (`comment` column exists for future use).
+- Read auditing is explicit only. A `find()` or any other read with no `record_read` / `record_reads` call leaves no audit row. There is no global read switch and no automatic per-model read auditing.
 - No auto-redaction of password/token-like columns; you must configure `redacted_columns()`.
 
 ## Example
