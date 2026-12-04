@@ -2,6 +2,7 @@ use laravel::config::database::ConnectionConfig;
 use laravel::config::Env;
 use laravel::db::DatabaseManager;
 use laravel::model::{create, model};
+use laravel::testing::MakesConsoleRequests;
 use laravel::time::Timestamp;
 use laravel::Application;
 use laravel_rust_auto_audit::{Audit, AuditConfig, AuditServiceProvider};

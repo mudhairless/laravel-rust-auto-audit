@@ -11,9 +11,7 @@ use laravel_rust_auto_audit::{
 };
 use uuid::Uuid;
 
-fn audit_migrations() -> laravel::db::Migrations {
-    laravel::db::migrations!("database/migrations")
-}
+laravel::db::migrations!(fn audit_migrations = "database/migrations");
 
 fn driver_url(var_primary: &str, var_alt: &str) -> Option<String> {
     std::env::var(var_primary)

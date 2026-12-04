@@ -10,9 +10,7 @@ use laravel_rust_auto_audit::{
 };
 use uuid::Uuid;
 
-fn audit_migrations() -> laravel::db::Migrations {
-    laravel::db::migrations!("database/migrations")
-}
+laravel::db::migrations!(fn audit_migrations = "database/migrations");
 fn test_app() -> Application {
     Application::configure()
         .replace_env(Env::from_iter([("APP_ENV", "testing")]))

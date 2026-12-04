@@ -2,6 +2,8 @@ use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
+laravel::db::migrations!(fn audit_migrations = "database/migrations");
+
 pub struct AuditServiceProvider;
 
 impl ServiceProvider for AuditServiceProvider {
@@ -10,7 +12,6 @@ impl ServiceProvider for AuditServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.migrations()
-            .add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(audit_migrations());
     }
 }
