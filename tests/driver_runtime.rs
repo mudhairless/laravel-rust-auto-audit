@@ -72,7 +72,9 @@ async fn reset_schema(app: &Application) -> Result<()> {
     // Best-effort cleanup for reruns. Ignore errors when tables don't exist.
     let _ = conn.schema().drop_if_exists("driver_posts").await;
     let _ = conn.schema().drop_if_exists("audits").await;
-    let _ = db::table("migrations").delete().await;
+    let _ = app
+        .scope(async || db::table("migrations").delete().await)
+        .await;
     Ok(())
 }
 

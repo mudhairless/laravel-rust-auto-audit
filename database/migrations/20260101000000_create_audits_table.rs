@@ -5,8 +5,8 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .create("audits", |table| {
             table.uuid("id").primary();
             table.timestamp("created_at");
-            table.text("auditable_table");
-            table.text("auditable_id");
+            table.string("auditable_table");
+            table.string("auditable_id");
             table.text("action");
             table.json("before_content").nullable();
             table.json("after_content").nullable();

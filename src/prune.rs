@@ -86,7 +86,8 @@ pub async fn prune(policy: PrunePolicy, mode: PruneMode) -> Result<PruneReport, 
     }
 
     if !matches!(mode, PruneMode::DryRun) {
-        delete_ids(&table_name, connection.as_deref(), &report.removed_ids).await?;
+        let ids: Vec<uuid::Uuid> = to_remove.iter().map(|a| a.id).collect();
+        delete_ids(&table_name, connection.as_deref(), &ids).await?;
     }
 
     // Dump mode returns removed rows; Delete mode should not keep them in report.rows
@@ -195,11 +196,11 @@ fn select_for_prune(
 async fn delete_ids(
     table_name: &str,
     connection: Option<&str>,
-    ids: &[String],
+    ids: &[uuid::Uuid],
 ) -> Result<(), String> {
     for chunk in ids.chunks(PRUNE_BATCH_SIZE) {
-        let mut query = db::table(table_name.to_owned())
-            .filter(db::col("id").is_in(chunk.iter().map(|s| s.as_str()).collect::<Vec<_>>()));
+        let mut query =
+            db::table(table_name.to_owned()).filter(db::col("id").is_in(chunk.to_vec()));
         if let Some(conn) = connection {
             query = query.connection(conn.to_owned());
         }
