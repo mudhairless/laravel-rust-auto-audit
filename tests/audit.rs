@@ -1675,3 +1675,39 @@ async fn modifier_applies_on_read_path() -> Result<()> {
     })
     .await
 }
+
+#[laravel::test]
+async fn plain_read_without_record_read_leaves_no_audit_row() -> Result<()> {
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let id = Uuid::now_v7();
+        let _post = create!(Post {
+            id,
+            title: "Hello".to_owned(),
+            body: Some("World".to_owned()),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let before = read_audits(&app).await?;
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].action, "created");
+
+        let _loaded: Vec<Post> = laravel::db::table("posts")
+            .filter(laravel::db::col("id").eq(id))
+            .get()
+            .await?;
+        assert_eq!(_loaded.len(), 1);
+
+        let after = read_audits(&app).await?;
+        assert_eq!(after.len(), before.len());
+        assert!(after.iter().all(|a| a.action != "read"));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
