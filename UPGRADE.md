@@ -55,6 +55,13 @@ use laravel::testing::MakesConsoleRequests;
 - The audits table schema, `AuditConfig` (table name and connection), the middleware, `audit_scope`, `scope_suspended`, `quietly()` suspension, and the prune policy API are unchanged. No migration changes are needed; the audits table you already have keeps working.
 - Action strings, snapshot shape, and redaction behavior are unchanged.
 
+### Fixed in 0.2.0
+
+Found by running the test suite against real Postgres and MySQL databases before this release. Both bugs were also present in 0.1.0 and were invisible on SQLite.
+
+- MySQL: the audits table migration indexed two TEXT columns, which MySQL rejects, so the migration failed and the crate could not be installed on MySQL at all. The indexed columns (`auditable_table`, `auditable_id`) are now VARCHAR. If you tried MySQL on 0.1.0 and the migration failed, 0.2.0 installs cleanly. No data migration is involved.
+- Postgres: pruning deleted rows by text ids, which Postgres rejects when comparing against the UUID primary key, so prune failed on Postgres. Prune now binds UUID values and works on Postgres. SQLite and MySQL behavior is unchanged.
+
 ### New in 0.2.0 (optional, no changes required)
 
 - Bulk helpers for the raw builder paths: `audited_update`, `audited_delete`, `audited_insert`, and `audited_upsert`. The raw paths themselves are still unaudited when called directly; the helpers are the audited route.
