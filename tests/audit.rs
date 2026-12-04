@@ -51,7 +51,7 @@ pub struct Post {
 impl laravel_rust_auto_audit::Auditable for Post {}
 
 mod post_audit {
-    laravel_rust_auto_audit::audit!(super::Post);
+    laravel_rust_auto_audit::audit!(Post, super::Post);
 }
 
 async fn create_posts_table(app: &Application) -> Result<()> {
@@ -255,7 +255,7 @@ impl laravel_rust_auto_audit::Auditable for SecretUser {
 }
 
 mod secret_user_audit {
-    laravel_rust_auto_audit::audit!(super::SecretUser);
+    laravel_rust_auto_audit::audit!(SecretUser, super::SecretUser);
 }
 
 async fn create_secret_users_table(app: &Application) -> Result<()> {
@@ -856,7 +856,7 @@ pub struct RenamedPost {
 impl laravel_rust_auto_audit::Auditable for RenamedPost {}
 
 mod renamed_post_audit {
-    laravel_rust_auto_audit::audit!(super::RenamedPost);
+    laravel_rust_auto_audit::audit!(RenamedPost, super::RenamedPost);
 }
 
 async fn create_renamed_posts_table(app: &Application) -> Result<()> {
@@ -1147,6 +1147,88 @@ async fn modified_returns_sorted_diff_for_create_update_and_delete() -> Result<(
         assert!(deleted_diff
             .iter()
             .all(|(_, b, a)| b.is_some() && a.is_none()));
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn prune_both_conditions_removes_only_rows_older_than_cutoff_and_outside_keep_latest(
+) -> Result<()> {
+    use laravel::time::ToSpan as _;
+
+    let app = test_app();
+    app.boot().await?;
+    migrate(&app).await;
+    create_posts_table(&app).await?;
+
+    app.scope(async || {
+        let now = Timestamp::now();
+        let old1 = now.checked_sub((10_i64 * 86_400).seconds()).unwrap();
+        let old2 = now.checked_sub((9_i64 * 86_400).seconds()).unwrap();
+        let recent_outside_keep = now.checked_sub((3_i64 * 3_600).seconds()).unwrap();
+        let recent_keep2 = now.checked_sub((2_i64 * 3_600).seconds()).unwrap();
+        let recent_keep1 = now.checked_sub(3_600_i64.seconds()).unwrap();
+
+        let auditable_id = Uuid::now_v7().to_string();
+        let mut ids_by_label: Vec<(&str, String)> = Vec::new();
+        for (label, created_at) in [
+            ("old1", old1),
+            ("old2", old2),
+            ("recent_outside_keep", recent_outside_keep),
+            ("recent_keep2", recent_keep2),
+            ("recent_keep1", recent_keep1),
+        ] {
+            let id = Uuid::now_v7();
+            ids_by_label.push((label, id.to_string()));
+            let row = laravel::db::Values::new()
+                .set("id", id)
+                .set("created_at", created_at)
+                .set("auditable_table", "posts".to_owned())
+                .set("auditable_id", auditable_id.clone())
+                .set("action", "updated".to_owned())
+                .set("before_content", laravel::db::Value::Json(None))
+                .set("after_content", laravel::db::Value::Json(None))
+                .set("updated_by_id", Option::<String>::None)
+                .set("ip_address", Option::<String>::None)
+                .set("url", Option::<String>::None)
+                .set("user_agent", Option::<String>::None)
+                .set("comment", Option::<String>::None);
+            laravel::db::table("audits").insert(row).await?;
+        }
+
+        let before = read_audits(&app).await?;
+        assert_eq!(before.len(), 5);
+
+        // keep latest 2 per auditable, and only remove rows older than 5 days.
+        // Conservative AND: removed only when (older than cutoff) AND (not in keep-latest set).
+        let policy = PrunePolicy::keep_latest_and_older_than(2, 5);
+        let report = laravel_rust_auto_audit::prune(policy, PruneMode::Delete)
+            .await
+            .unwrap();
+
+        let mut removed: Vec<String> = report.removed_ids.clone();
+        removed.sort();
+        let mut expected_removed = vec![
+            ids_by_label[0].1.clone(), // old1: old and outside keep-latest => removed
+            ids_by_label[1].1.clone(), // old2: old and outside keep-latest => removed
+        ];
+        expected_removed.sort();
+        assert_eq!(
+            removed, expected_removed,
+            "only rows that are both older than the cutoff and outside the keep-latest set should be removed"
+        );
+
+        let after = read_audits(&app).await?;
+        assert_eq!(after.len(), 3);
+        let remaining_ids: std::collections::BTreeSet<String> =
+            after.into_iter().map(|a| a.id.to_string()).collect();
+        // recent_outside_keep is outside keep-latest but NOT older than cutoff => kept
+        assert!(remaining_ids.contains(&ids_by_label[2].1));
+        // recent_keep2 and recent_keep1 are in the keep-latest set => kept
+        assert!(remaining_ids.contains(&ids_by_label[3].1));
+        assert!(remaining_ids.contains(&ids_by_label[4].1));
 
         Ok::<_, laravel::Error>(())
     })
@@ -1707,6 +1789,121 @@ async fn plain_read_without_record_read_leaves_no_audit_row() -> Result<()> {
         let after = read_audits(&app).await?;
         assert_eq!(after.len(), before.len());
         assert!(after.iter().all(|a| a.action != "read"));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[model]
+pub struct CollisionA {
+    pub id: Uuid,
+    pub name: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl laravel_rust_auto_audit::Auditable for CollisionA {}
+
+#[model]
+pub struct CollisionB {
+    pub id: Uuid,
+    pub label: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl laravel_rust_auto_audit::Auditable for CollisionB {}
+
+mod collision_audit_same_module {
+    // Regression: two audit! invocations in the same module used to generate the
+    // same listener function names. The macro derives names from the model type.
+    laravel_rust_auto_audit::audit!(CollisionA, super::CollisionA);
+    laravel_rust_auto_audit::audit!(CollisionB, super::CollisionB);
+}
+
+#[laravel::test]
+async fn two_audit_invocations_in_one_module_register_distinct_handlers() -> Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+            config.set(AuditConfig {
+                table: "audits".into(),
+                connection: None,
+            });
+        })
+        .with_migrations(audit_migrations())
+        .with_events(|events, _| {
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_created::<CollisionA>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_updated::<CollisionA>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_deleted::<CollisionA>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_created::<CollisionB>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_updated::<CollisionB>,
+            );
+            events.listen_at_dispatch(
+                laravel_rust_auto_audit::auditable::handle_deleted::<CollisionB>,
+            );
+        })
+        .create();
+
+    app.boot().await?;
+    migrate(&app).await;
+
+    let connection = app
+        .resolve::<DatabaseManager>()
+        .await
+        .default_connection()?;
+    connection
+        .schema()
+        .create("collision_as", |table| {
+            table.uuid("id").primary();
+            table.string("name");
+            table.timestamp("created_at");
+            table.timestamp("updated_at");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("collision_bs", |table| {
+            table.uuid("id").primary();
+            table.string("label");
+            table.timestamp("created_at");
+            table.timestamp("updated_at");
+        })
+        .await?;
+
+    app.scope(async || {
+        let _a = create!(CollisionA {
+            id: Uuid::now_v7(),
+            name: "a".to_owned(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+        let _b = create!(CollisionB {
+            id: Uuid::now_v7(),
+            label: "b".to_owned(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
+        })
+        .await?;
+
+        let audits = read_audits(&app).await?;
+        assert_eq!(audits.len(), 2);
+        assert!(audits.iter().any(|a| a.auditable_table == "collision_as"));
+        assert!(audits.iter().any(|a| a.auditable_table == "collision_bs"));
         Ok::<_, laravel::Error>(())
     })
     .await

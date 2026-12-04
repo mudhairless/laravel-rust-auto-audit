@@ -1,0 +1,13 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+laravel-rust-auto-audit = { path = "../..", features = ["database-sqlite"] }
+laravel-rust = { version = "0.1", default-features = false, features = ["database-sqlite"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

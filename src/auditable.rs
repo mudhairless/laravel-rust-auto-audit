@@ -167,31 +167,52 @@ pub async fn handle_deleted<M: Auditable + Model>(event: Event<Deleted<M>>) -> l
 /// Register audit listeners for a model.
 ///
 /// Generates three `at_dispatch` listeners in the calling crate that forward to
-/// the crate's handler functions. Listener discovery depends on framework
-/// behavior; applications whose crate is not named `app` may need to wire
-/// manual handlers.
+/// the crate's handler functions. The generated function names are derived from
+/// the model name so multiple `audit!` invocations can coexist in the same
+/// module.
+///
+/// Listener discovery depends on framework behavior; applications whose crate is
+/// not named `app` may need to wire manual handlers.
+///
+/// # Forms
+///
+/// - `audit!(Post)` - derives listener names from the model identifier.
+/// - `audit!(Post, crate::models::Post)` - explicit name for a path type.
 #[macro_export]
 macro_rules! audit {
-    ($model:ty) => {
-        #[::laravel::event::listener(at_dispatch)]
-        async fn __audit_created(
-            event: ::laravel::event::Event<::laravel::model::Created<$model>>,
-        ) -> ::laravel::Result<()> {
-            $crate::auditable::handle_created::<$model>(event).await
-        }
+    ($name:ident, $model:path) => {
+        $crate::__audit_listeners!($name, $model);
+    };
+    ($model:ident) => {
+        $crate::__audit_listeners!($model, $model);
+    };
+}
 
-        #[::laravel::event::listener(at_dispatch)]
-        async fn __audit_updated(
-            event: ::laravel::event::Event<::laravel::model::Updated<$model>>,
-        ) -> ::laravel::Result<()> {
-            $crate::auditable::handle_updated::<$model>(event).await
-        }
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __audit_listeners {
+    ($name:ident, $model:path) => {
+        $crate::__paste! {
+            #[::laravel::event::listener(at_dispatch)]
+            async fn [<__audit_created_ $name:snake>](
+                event: ::laravel::event::Event<::laravel::model::Created<$model>>,
+            ) -> ::laravel::Result<()> {
+                $crate::auditable::handle_created::<$model>(event).await
+            }
 
-        #[::laravel::event::listener(at_dispatch)]
-        async fn __audit_deleted(
-            event: ::laravel::event::Event<::laravel::model::Deleted<$model>>,
-        ) -> ::laravel::Result<()> {
-            $crate::auditable::handle_deleted::<$model>(event).await
+            #[::laravel::event::listener(at_dispatch)]
+            async fn [<__audit_updated_ $name:snake>](
+                event: ::laravel::event::Event<::laravel::model::Updated<$model>>,
+            ) -> ::laravel::Result<()> {
+                $crate::auditable::handle_updated::<$model>(event).await
+            }
+
+            #[::laravel::event::listener(at_dispatch)]
+            async fn [<__audit_deleted_ $name:snake>](
+                event: ::laravel::event::Event<::laravel::model::Deleted<$model>>,
+            ) -> ::laravel::Result<()> {
+                $crate::auditable::handle_deleted::<$model>(event).await
+            }
         }
     };
 }

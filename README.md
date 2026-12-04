@@ -4,15 +4,23 @@ Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework) (`la
 
 ## Install
 
-`laravel-rust-auto-audit` enables `laravel-rust`'s `database` feature only. It does not enable a database driver. Your application must enable a driver on its own `laravel-rust` dependency, or enable one of this crate's forwarding features.
+SQLite is the default driver (the `database-sqlite` feature is on by default), so a plain dependency compiles:
 
 ```toml
 [dependencies]
-laravel-rust-auto-audit = { version = "0.1", features = ["database-sqlite"] }
+laravel-rust-auto-audit = "0.2"
 laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite"] }
 ```
 
-Forwarding features: `database-sqlite`, `database-postgres`, `database-mysql`.
+For Postgres or MySQL, disable the default feature and select the matching forwarding feature:
+
+```toml
+[dependencies]
+laravel-rust-auto-audit = { version = "0.2", default-features = false, features = ["database-postgres"] }
+laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-postgres"] }
+```
+
+Forwarding features: `database-sqlite` (default), `database-postgres`, `database-mysql`.
 
 Register the service provider:
 

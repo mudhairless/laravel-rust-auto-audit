@@ -21,3 +21,6 @@ pub use middleware::AuditMiddleware;
 pub use provider::AuditServiceProvider;
 pub use prune::{prune, PruneMode, PrunePolicy, PruneReport};
 pub use scope::{audit_scope, scope_suspended};
+
+#[doc(hidden)]
+pub use paste::paste as __paste;
