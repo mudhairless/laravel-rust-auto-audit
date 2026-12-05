@@ -5,32 +5,92 @@ on:
     branches: [ main, master ]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
 jobs:
   fmt-clippy-check-test:
+    name: fmt, clippy, check, test (stable)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
+
       - name: cargo clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
+
+      # A bare --no-default-features check cannot compile: with no driver
+      # feature selected, laravel-rust-database's AnyConnection enum has no
+      # variants. Each driver is checked on its own instead.
       - name: cargo check (sqlite, no default features)
         run: cargo check --no-default-features --features database-sqlite
+
       - name: cargo check (postgres, no default features)
         run: cargo check --no-default-features --features database-postgres
+
       - name: cargo check (mysql, no default features)
         run: cargo check --no-default-features --features database-mysql
+
+      # Builds every test target. The driver runtime suites skip at
+      # runtime without their database URLs; their own jobs below run
+      # them for real.
       - name: cargo test (all features)
         run: cargo test --all-features
+
+      # Informational only: the report lands in this job's log for manual
+      # review. continue-on-error keeps a tooling problem (or a coverage
+      # dip) from ever failing the build; there is deliberately no
+      # --fail-under threshold.
+      - name: Install coverage tooling
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Coverage report
+        continue-on-error: true
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --all-features --show-missing-lines --ignore-filename-regex 'library/std'
+
       - name: cargo doc
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --all-features --no-deps
 
+  msrv:
+    name: MSRV check (1.99)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.99
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --all-features
+
   postgres:
+    name: Postgres integration
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -47,13 +107,32 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: Run driver runtime tests (Postgres)
         env:
           POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
         run: cargo test --all-features --test driver_runtime postgres_runtime_audit_prune_bulk_read
 
+      # Informational only, like the main job's report: this table shows
+      # the coverage this suite alone produces. Never fails the job.
+      - name: Install coverage tooling
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Coverage report
+        continue-on-error: true
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --all-features --test driver_runtime --show-missing-lines --ignore-filename-regex 'library/std'
+
   mysql:
+    name: MySQL integration
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -70,8 +149,25 @@ jobs:
           --health-retries=5
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2
+
       - name: Run driver runtime tests (MySQL)
         env:
           MYSQL_URL: mysql://root:root@localhost:3306/test
         run: cargo test --all-features --test driver_runtime mysql_runtime_audit_prune_bulk_read
+
+      # Informational only, like the main job's report. Never fails the job.
+      - name: Install coverage tooling
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Coverage report
+        continue-on-error: true
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --all-features --test driver_runtime --show-missing-lines --ignore-filename-regex 'library/std'
