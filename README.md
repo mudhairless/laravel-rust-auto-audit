@@ -1,6 +1,6 @@
 # laravel-rust-auto-audit
 
-Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework). `laravel-rust-auto-audit` 0.2 targets `laravel-rust` 0.2. Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
+Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework). `laravel-rust-auto-audit` 0.2 targets `laravel-rust` 0.3. Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
 
 ## Install
 
@@ -9,7 +9,7 @@ SQLite is the default driver (the `database-sqlite` feature is on by default), s
 ```toml
 [dependencies]
 laravel-rust-auto-audit = "0.2"
-laravel-rust = { version = "0.2", default-features = false, features = ["database", "database-sqlite"] }
+laravel-rust = { version = "0.3", default-features = false, features = ["database", "database-sqlite"] }
 ```
 
 For Postgres or MySQL, disable the default feature and select the matching forwarding feature:
@@ -17,7 +17,7 @@ For Postgres or MySQL, disable the default feature and select the matching forwa
 ```toml
 [dependencies]
 laravel-rust-auto-audit = { version = "0.2", default-features = false, features = ["database-postgres"] }
-laravel-rust = { version = "0.2", default-features = false, features = ["database", "database-postgres"] }
+laravel-rust = { version = "0.3", default-features = false, features = ["database", "database-postgres"] }
 ```
 
 Forwarding features: `database-sqlite` (default), `database-postgres`, `database-mysql`.
@@ -178,4 +178,4 @@ cargo +1.99 test --all-features
 RUSTDOCFLAGS=-D warnings cargo +1.99 doc --all-features --no-deps
 ```
 
-This crate cannot be checked with no driver feature enabled because `laravel-rust-database` 0.2 requires a driver feature to compile. Use `--features database-sqlite` for local checks.
+This crate cannot be checked with no driver feature enabled because `laravel-rust-database` 0.3 requires a driver feature to compile. Use `--features database-sqlite` for local checks.
