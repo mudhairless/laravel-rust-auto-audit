@@ -1,6 +1,6 @@
 # laravel-rust-auto-audit
 
-Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework). `laravel-rust-auto-audit` 0.2 targets `laravel-rust` 0.3. Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
+Audit logging for [Laravel Rust](https://github.com/laravel/rust-framework). `laravel-rust-auto-audit` 0.3 targets `laravel-rust` 0.3. Each create, update, or delete of an audited model writes one row to an `audits` table in the same database transaction as the change. If the change rolls back, the audit row rolls back too.
 
 ## Install
 

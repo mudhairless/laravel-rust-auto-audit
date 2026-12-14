@@ -1,6 +1,6 @@
 [package]
 name = "laravel-rust-auto-audit"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Audit logging for Laravel Rust models: one audit row per create/update/delete inside the same transaction."
 license = "MIT"
